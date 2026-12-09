@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="Convert HL7 v2.5.1 ORU^R01 messages into FHIR R4 transaction Bundles, locally."
+    />
+    <title>HL7 → FHIR Console</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/app.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="HL7 to FHIR console">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 44 44">
+            <defs>
+              <linearGradient id="brandGradient" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#22d3ee" />
+                <stop offset="1" stop-color="#34d399" />
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="42" height="42" rx="12" fill="url(#brandGradient)" />
+            <path
+              d="M7 24h6l3-8 6 16 4-10h11"
+              fill="none"
+              stroke="#031019"
+              stroke-width="2.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-title">HL7 <span class="arrow">→</span> FHIR <em>Console</em></span>
+          <span class="brand-sub">ORU^R01 · v2.5.1 → R4 transaction Bundle</span>
+        </span>
+      </a>
+      <div class="topbar-right">
+        <span class="pill pill-live"><span class="dot" aria-hidden="true"></span>localhost only</span>
+        <span class="pill pill-mono" id="server-version">v0.1.0</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel panel-editor" aria-labelledby="editor-title">
+        <div class="panel-head">
+          <div class="panel-title">
+            <h2 id="editor-title">HL7 message</h2>
+            <span class="subline" id="editor-stats">0 segments</span>
+          </div>
+          <div class="head-actions">
+            <label class="select-wrap">
+              <span class="sr-only">Load a synthetic sample</span>
+              <select id="sample-select">
+                <option value="">Samples…</option>
+              </select>
+              <svg class="chev" viewBox="0 0 12 8" aria-hidden="true">
+                <path d="M1 1.5 6 6.5l5-5" fill="none" stroke="currentColor" stroke-width="1.6" />
+              </svg>
+            </label>
+            <button class="btn btn-ghost" id="format-btn" type="button" title="Normalize line endings">
+              Format
+            </button>
+            <button class="btn btn-ghost" id="clear-btn" type="button">Clear</button>
+          </div>
+        </div>
+
+        <div class="editor">
+          <div class="gutter" id="gutter" aria-hidden="true">1</div>
+          <div class="code-area">
+            <pre class="highlight" id="highlight" aria-hidden="true"></pre>
+            <textarea
+              id="message"
+              class="input"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              wrap="off"
+              aria-label="HL7 ORU^R01 message"
+              placeholder="Paste an HL7 ORU^R01 message here…"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="editor-foot">
+          <span class="kbd-hint"><kbd>Ctrl</kbd><span>/</span><kbd>⌘</kbd><span>+</span><kbd>Enter</kbd></span>
+          <div class="foot-right">
+            <span class="char-count" id="char-count">0 chars</span>
+            <button class="btn btn-primary" id="convert-btn" type="button">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-label">Convert</span>
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M2 8h10M8 3.5 12.5 8 8 12.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel panel-output" aria-labelledby="output-title">
+        <div class="panel-head panel-head-output">
+          <div class="panel-title">
+            <h2 id="output-title">FHIR R4 Bundle</h2>
+            <span class="subline" id="result-meta">waiting for a message</span>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Result view">
+            <button
+              class="tab is-active"
+              id="tab-btn-overview"
+              data-tab="overview"
+              role="tab"
+              aria-selected="true"
+              aria-controls="tab-overview"
+              type="button"
+            >
+              Overview
+            </button>
+            <button
+              class="tab"
+              id="tab-btn-bundle"
+              data-tab="bundle"
+              role="tab"
+              aria-selected="false"
+              aria-controls="tab-bundle"
+              type="button"
+            >
+              Bundle
+            </button>
+            <button
+              class="tab"
+              id="tab-btn-raw"
+              data-tab="raw"
+              role="tab"
+              aria-selected="false"
+              aria-controls="tab-raw"
+              type="button"
+            >
+              Raw
+            </button>
+          </div>
+          <div class="head-actions">
+            <button class="icon-btn" id="copy-btn" type="button" disabled title="Copy bundle JSON">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                <rect x="5.2" y="5.2" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+                <path d="M10.8 3.2H3.6A1.2 1.2 0 0 0 2.4 4.4v7.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <span class="sr-only">Copy bundle JSON</span>
+            </button>
+            <button class="icon-btn" id="download-btn" type="button" disabled title="Download bundle JSON">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 2.5v7M4.8 6.6 8 9.8l3.2-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M2.8 11.6v1.2h10.4v-1.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <span class="sr-only">Download bundle JSON</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="output" id="output" aria-live="polite">
+          <div class="empty" id="empty-state">
+            <svg class="empty-art" viewBox="0 0 200 140" aria-hidden="true">
+              <circle cx="100" cy="70" r="54" fill="none" stroke="rgba(34,211,238,.18)" stroke-dasharray="3 7" />
+              <rect x="66" y="26" width="68" height="88" rx="10" fill="rgba(13,21,34,.9)" stroke="rgba(148,163,184,.28)" />
+              <path d="M78 46h34M78 56h22" stroke="rgba(148,163,184,.4)" stroke-width="3" stroke-linecap="round" />
+              <path d="M78 76h12l4-10 7 20 5-12h12" fill="none" stroke="#22d3ee" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M78 96h30" stroke="rgba(148,163,184,.28)" stroke-width="3" stroke-linecap="round" />
+            </svg>
+            <h3>Nothing converted yet</h3>
+            <p>Load a sample or paste an ORU^R01 message, then press <strong>Convert</strong>.</p>
+            <span class="empty-note">Synthetic samples only · no network calls</span>
+          </div>
+
+          <div class="error-panel" id="error-state" hidden>
+            <div class="error-head">
+              <span class="error-chip" id="error-code">CODE</span>
+              <h3 id="error-message">The message was rejected.</h3>
+            </div>
+            <p class="error-hint" id="error-hint"></p>
+            <p class="error-foot">Rejected safely — no partial bundle was produced.</p>
+          </div>
+
+          <div class="success" id="success-state" hidden>
+            <div class="stats" id="stats"></div>
+
+            <div class="tab-panel" id="tab-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
+              <div class="cards" id="summary-cards"></div>
+              <div class="table-wrap">
+                <table class="obs-table">
+                  <caption class="sr-only">Observations in this bundle</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">#</th>
+                      <th scope="col">LOINC</th>
+                      <th scope="col">Observation</th>
+                      <th scope="col" class="num">Value</th>
+                      <th scope="col">Flag</th>
+                      <th scope="col">Reference</th>
+                    </tr>
+                  </thead>
+                  <tbody id="obs-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="tab-panel" id="tab-bundle" role="tabpanel" aria-labelledby="tab-btn-bundle" hidden>
+              <div class="tree-toolbar">
+                <span class="subline">Transaction bundle tree</span>
+                <div class="head-actions">
+                  <button class="btn btn-ghost btn-small" id="expand-all" type="button">Expand all</button>
+                  <button class="btn btn-ghost btn-small" id="collapse-all" type="button">Collapse all</button>
+                </div>
+              </div>
+              <div class="tree" id="tree"></div>
+            </div>
+
+            <div class="tab-panel" id="tab-raw" role="tabpanel" aria-labelledby="tab-btn-raw" hidden>
+              <pre class="raw" id="raw"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <span>Zero-dependency · Python standard library</span>
+      <span class="foot-sep" aria-hidden="true">·</span>
+      <span>Nothing leaves this machine</span>
+      <span class="foot-sep" aria-hidden="true">·</span>
+      <span class="mono" id="app-version">v0.1.0</span>
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

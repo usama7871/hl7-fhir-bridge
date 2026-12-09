@@ -22,18 +22,19 @@ returns a partial Bundle.
 2. [Requirements](#requirements)
 3. [Installation](#installation)
 4. [Quick start](#quick-start)
-5. [Project structure](#project-structure)
-6. [How it works](#how-it-works)
-7. [HL7 → FHIR mapping](#hl7--fhir-mapping)
-8. [Validation and rejection rules](#validation-and-rejection-rules)
-9. [Error codes](#error-codes)
-10. [Logging and PHI](#logging-and-phi)
-11. [Testing](#testing)
-12. [Linting](#linting)
-13. [Configuration](#configuration)
-14. [Limitations and out of scope](#limitations-and-out-of-scope)
-15. [Confirmed design decisions](#confirmed-design-decisions)
-16. [Contributing / workflow](#contributing--workflow)
+5. [Web console](#web-console)
+6. [Project structure](#project-structure)
+7. [How it works](#how-it-works)
+8. [HL7 → FHIR mapping](#hl7--fhir-mapping)
+9. [Validation and rejection rules](#validation-and-rejection-rules)
+10. [Error codes](#error-codes)
+11. [Logging and PHI](#logging-and-phi)
+12. [Testing](#testing)
+13. [Linting](#linting)
+14. [Configuration](#configuration)
+15. [Limitations and out of scope](#limitations-and-out-of-scope)
+16. [Confirmed design decisions](#confirmed-design-decisions)
+17. [Contributing / workflow](#contributing--workflow)
 
 ---
 
@@ -99,11 +100,12 @@ python -m pytest -q
 python -m ruff check .
 ```
 
-Expected (60 tests):
+Expected (74 tests):
 
 ```text
-............................................................             [100%]
-60 passed in 0.30s
+........................................................................ [ 97%]
+..                                                                       [100%]
+74 passed in 0.30s
 All checks passed!
 ```
 
@@ -245,6 +247,52 @@ transaction (the server has not assigned ids yet).
 
 ---
 
+## Web console
+
+A zero-dependency browser UI ships with the project. It is a thin adapter over
+`convert()` — same rules, same errors, no new packages to install.
+
+```powershell
+python web.py
+# opens http://127.0.0.1:8765/ in your browser
+```
+
+```bash
+python web.py --port 9000 --no-browser   # optional flags
+```
+
+The module form works too, as long as `src` is on `PYTHONPATH`:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m bridge.webapp
+```
+
+What it does:
+
+- Syntax-highlighted HL7 editor with line numbers and three synthetic samples
+  (one is rejected on purpose so the error state is easy to inspect).
+- Convert with the button or `Ctrl`/`Cmd` + `Enter`.
+- **Overview** — patient, diagnostic report, resource counts, and an observation
+  table with H/L flags and reference ranges.
+- **Bundle** — collapsible tree of the transaction Bundle.
+- **Raw** — pretty JSON with copy and download.
+- Typed error panel using the same `code` / `message` from `ConversionError`,
+  plus a short hint. No partial bundle is ever returned.
+
+Safety defaults:
+
+- Binds to `127.0.0.1` only. No telemetry, no external assets, no CDN.
+- Strict CSP (`default-src 'self'`), `nosniff`, and no inline script or style.
+- The access log prints method, path, status, and duration only — never message
+  content, patient name, DOB, or MRN.
+- 1 MiB request cap, JSON only, and static paths cannot escape `static/`.
+
+The console is optional: `bridge.convert` remains the only conversion entry
+point, and the core stays pure and I/O-free.
+
+---
+
 ## Project structure
 
 ```text
@@ -255,27 +303,36 @@ hl7-fhir-bridge/
 ├── opencode.json                 # OpenCode permissions (blocks push / hard reset / rm)
 ├── pyproject.toml                # Python metadata + pytest + ruff configuration
 ├── .gitignore                    # Ignores __pycache__, .venv, .pytest_cache, .ruff_cache
+├── web.py                        # Launcher: `python web.py` -> local console
 │
 ├── src/
 │   └── bridge/                   # The library (import as `bridge`)
 │       ├── __init__.py           # Public API: exports `convert`, `ConversionError`
 │       ├── errors.py             # Typed `ConversionError(code, message)`
 │       ├── parser.py             # Pure HL7 v2.5.1 ORU^R01 parser
-│       └── converter.py          # Pure HL7 → FHIR R4 Bundle converter + logging
+│       ├── converter.py          # Pure HL7 → FHIR R4 Bundle converter + logging
+│       └── webapp/               # Optional console (standard library only)
+│           ├── server.py         # Routing, JSON API, static files, CLI
+│           ├── samples.py        # Synthetic samples (one invalid on purpose)
+│           └── static/           # index.html, app.css, app.js, favicon.svg
 │
 ├── tests/
 │   ├── fixtures/
 │   │   └── oru_basic.hl7         # Synthetic 2-observation ORU^R01 fixture
-│   └── test_converter.py         # 60 tests covering AC1–AC10 and safety edge cases
+│   ├── test_converter.py         # 60 tests covering AC1–AC10 and safety edge cases
+│   └── test_webapp.py            # Console API, limits, traversal guard, summary
 │
 ├── TASKS/
-│   └── 001-oru-to-fhir.md        # Task definition and acceptance criteria
+│   ├── 001-oru-to-fhir.md        # Task definition and acceptance criteria
+│   └── 002-web-console.md        # Task definition: local web console
 │
 ├── handoff/
 │   ├── TEMPLATE.md               # Handoff template
 │   ├── CONTINUE.md               # Session continuation prompt
 │   ├── plan-001.md               # SCOPE phase: plan, decisions, test list, non-goals
-│   └── handoff-001.md            # HANDOFF phase: decisions, output, gaps, risks
+│   ├── handoff-001.md            # HANDOFF phase: decisions, output, gaps, risks
+│   ├── plan-002.md               # SCOPE phase for the web console
+│   └── handoff-002.md            # HANDOFF phase for the web console
 │
 └── .opencode/
     └── agent/
@@ -292,7 +349,10 @@ hl7-fhir-bridge/
 | `src/bridge/errors.py` | `ConversionError(code, message)`; validates both are non-empty strings. |
 | `src/bridge/parser.py` | Terminator normalization, MSH-1/MSH-2 encoding chars, segment/field/component/repetition splitting, escape decoding, MSH/PID/OBR/OBX extraction and strict validation. |
 | `src/bridge/converter.py` | Builds the FHIR `transaction` Bundle, maps values/status/interpretation/ranges, derives `DiagnosticReport.status`, logs failures, and wraps unexpected exceptions as `INTERNAL_ERROR`. |
+| `src/bridge/webapp/server.py` | Stdlib HTTP server: routes, JSON API, static serving, PHI-free access log, request limits. |
+| `src/bridge/webapp/samples.py` | Three synthetic samples for the console (the third is rejected on purpose). |
 | `tests/test_converter.py` | Behavioral tests for parsing, mapping, errors, logging, and transaction references. |
+| `tests/test_webapp.py` | Console tests: routes, 400/413/422 paths, traversal guard, bundle summary, PHI-free log. |
 
 ---
 
