@@ -2,6 +2,10 @@
 "use strict";
 
 const HIGHLIGHT_MAX_CHARS = 200_000;
+const MAX_BATCH_FILES = 50;
+const MAX_UPLOAD_BYTES = 900 * 1024;
+const HISTORY_KEY = "hl7-console-history";
+const HISTORY_LIMIT = 8;
 const SEGMENT_CLASS = {
   MSH: "seg-msh",
   PID: "seg-pid",
@@ -56,6 +60,9 @@ const state = {
   bundle: null,
   raw: "",
   busy: false,
+  batch: [],
+  batchMeta: null,
+  loadedName: "",
 };
 
 const els = {};
@@ -415,6 +422,7 @@ function setBusy(busy) {
 async function convert() {
   if (state.busy) return;
 
+  clearBatch();
   setBusy(true);
   try {
     const payload = await api("/api/convert", {
@@ -427,22 +435,25 @@ async function convert() {
     els.copyBtn.disabled = false;
     els.downloadBtn.disabled = false;
     renderSuccess(payload);
+    rememberConversion(payload, state.loadedName);
   } catch (error) {
-    state.bundle = null;
-    state.raw = "";
-    els.copyBtn.disabled = true;
-    els.downloadBtn.disabled = true;
-
-    const details = error instanceof ApiError && error.payload ? error.payload.error : null;
-    const code = (details && details.code) || (error instanceof ApiError && error.message === "network" ? "NETWORK" : "INTERNAL_ERROR");
-    setState("error", {
-      code,
-      message: (details && details.message) || "The request failed.",
-      hint: ERROR_HINTS[code] || ERROR_HINTS.INTERNAL_ERROR,
-    });
+    const { code, message } = describeError(error);
+    showErrorDetails(code, message);
   } finally {
     setBusy(false);
   }
+}
+
+function showErrorDetails(code, message) {
+  state.bundle = null;
+  state.raw = "";
+  els.copyBtn.disabled = true;
+  els.downloadBtn.disabled = true;
+  setState("error", {
+    code,
+    message,
+    hint: ERROR_HINTS[code] || ERROR_HINTS.INTERNAL_ERROR,
+  });
 }
 
 function setTab(name) {
@@ -476,14 +487,18 @@ function fallbackCopy(text) {
   if (!copied) throw new Error("copy failed");
 }
 
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  fallbackCopy(text);
+}
+
 async function copyBundle() {
   if (!state.raw) return;
   try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(state.raw);
-    } else {
-      fallbackCopy(state.raw);
-    }
+    await copyText(state.raw);
     toast("Bundle JSON copied");
   } catch {
     toast("Copy failed — open the Raw tab and copy manually");
@@ -520,12 +535,283 @@ function clearMessage() {
   els.message.value = "";
   state.bundle = null;
   state.raw = "";
+  state.loadedName = "";
+  clearBatch();
   els.copyBtn.disabled = true;
   els.downloadBtn.disabled = true;
   els.resultMeta.textContent = "waiting for a message";
   updateEditor();
   setState("empty");
   els.message.focus();
+}
+
+/* ---------------- files, batch, history, dialogs ---------------- */
+
+function describeError(error) {
+  const details = error instanceof ApiError && error.payload ? error.payload.error : null;
+  const code =
+    (details && details.code) ||
+    (error instanceof ApiError && error.message === "network" ? "NETWORK" : "INTERNAL_ERROR");
+  return { code, message: (details && details.message) || "The request failed." };
+}
+
+function loadMessageText(text, label) {
+  setMessage(text);
+  state.loadedName = label || "";
+  clearBatch();
+}
+
+async function readFiles(files) {
+  const list = Array.from(files || []);
+  if (!list.length || state.busy) return;
+
+  const totalBytes = list.reduce((sum, file) => sum + file.size, 0);
+  if (totalBytes > MAX_UPLOAD_BYTES) {
+    toast("Files exceed the 1 MiB request limit");
+    return;
+  }
+
+  if (list.length === 1) {
+    const file = list[0];
+    try {
+      const text = await file.text();
+      loadMessageText(text, file.name);
+      toast(`Loaded ${file.name}`);
+      await convert();
+    } catch {
+      toast(`Could not read ${file.name}`);
+    }
+    return;
+  }
+
+  if (list.length > MAX_BATCH_FILES) {
+    toast(`Using the first ${MAX_BATCH_FILES} files`);
+  }
+  await convertBatch(list.slice(0, MAX_BATCH_FILES));
+}
+
+async function convertBatch(files) {
+  clearBatch();
+  setBusy(true);
+  try {
+    const messages = await Promise.all(
+      files.map(async (file) => ({ name: file.name, message: await file.text() })),
+    );
+    const payload = await api("/api/convert-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages }),
+    });
+    renderBatch(payload);
+    const firstOk = payload.results.findIndex((item) => item.ok);
+    selectBatchItem(firstOk === -1 ? 0 : firstOk);
+  } catch (error) {
+    const { code, message } = describeError(error);
+    showErrorDetails(code, message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function renderBatch(payload) {
+  state.batch = payload.results;
+  state.batchMeta = payload.meta;
+  els.batch.hidden = false;
+  els.batchMeta.textContent = `${payload.meta.succeeded}/${payload.meta.count} converted · ${payload.meta.failed} rejected · ${payload.meta.durationMs} ms`;
+  els.batchDownload.disabled = !payload.results.some((item) => item.ok);
+
+  const fragment = document.createDocumentFragment();
+  payload.results.forEach((item, index) => {
+    const row = node("button", item.ok ? "batch-item" : "batch-item is-error");
+    row.type = "button";
+    const detail = item.ok ? `${item.summary.total} resources` : item.error.code;
+    row.appendChild(node("span", "batch-dot"));
+    row.appendChild(node("span", "batch-name", item.name));
+    row.appendChild(node("span", "batch-detail", detail));
+    row.title = item.ok
+      ? `${item.summary.patient ? item.summary.patient.display : "Converted"} — click to inspect`
+      : item.error.message;
+    row.addEventListener("click", () => selectBatchItem(index));
+    fragment.appendChild(row);
+  });
+  els.batchList.replaceChildren(fragment);
+}
+
+function selectBatchItem(index) {
+  const item = state.batch[index];
+  if (!item) return;
+
+  els.batchList.querySelectorAll(".batch-item").forEach((row, rowIndex) => {
+    row.classList.toggle("is-active", rowIndex === index);
+  });
+
+  if (item.ok) {
+    state.bundle = item.bundle;
+    state.raw = JSON.stringify(item.bundle, null, 2);
+    els.copyBtn.disabled = false;
+    els.downloadBtn.disabled = false;
+    renderSuccess({ bundle: item.bundle, summary: item.summary, meta: item.meta });
+    els.resultMeta.textContent = `${item.name} · ${item.summary.total} resources · ${item.meta.durationMs} ms`;
+  } else {
+    showErrorDetails(item.error.code, item.error.message);
+    els.resultMeta.textContent = `${item.name} · rejected`;
+  }
+}
+
+function clearBatch() {
+  state.batch = [];
+  state.batchMeta = null;
+  els.batch.hidden = true;
+  els.batchList.replaceChildren();
+}
+
+function downloadBatch() {
+  const bundles = state.batch.filter((item) => item.ok).map((item) => item.bundle);
+  if (!bundles.length) return;
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const payload = bundles.length === 1 ? bundles[0] : bundles;
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: "application/fhir+json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `fhir-bundles-${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`Downloaded ${bundles.length} bundle${bundles.length === 1 ? "" : "s"}`);
+}
+
+function readHistory() {
+  try {
+    const raw = window.sessionStorage.getItem(HISTORY_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list)) return [];
+    return list.filter((item) => item && typeof item.message === "string");
+  } catch {
+    return [];
+  }
+}
+
+function writeHistory(list) {
+  try {
+    window.sessionStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, HISTORY_LIMIT)));
+  } catch {
+    /* storage can be unavailable in private mode */
+  }
+}
+
+function rememberConversion(payload, label) {
+  if (!payload.summary || !payload.summary.total) return;
+  const message = els.message.value;
+  if (!message) return;
+  const entry = {
+    ts: Date.now(),
+    label: label || "Converted message",
+    resources: payload.summary.total,
+    message,
+  };
+  const rest = readHistory().filter((item) => item.message !== message);
+  writeHistory([entry, ...rest]);
+}
+
+function renderHistory() {
+  const list = readHistory();
+  els.historyList.replaceChildren();
+  els.historyClear.disabled = !list.length;
+
+  if (!list.length) {
+    els.historyList.appendChild(
+      node("li", "history-empty", "No conversions yet. Convert a message first."),
+    );
+    return;
+  }
+
+  list.forEach((entry) => {
+    const item = document.createElement("li");
+    const button = node("button", "history-item");
+    button.type = "button";
+    button.appendChild(node("span", "history-label", entry.label));
+    button.appendChild(
+      node(
+        "span",
+        "history-meta",
+        `${entry.resources} resources · ${new Date(entry.ts).toLocaleTimeString()}`,
+      ),
+    );
+    button.addEventListener("click", () => {
+      els.historyDialog.close();
+      setMessage(entry.message);
+      state.loadedName = entry.label;
+      clearBatch();
+      convert();
+    });
+    item.appendChild(button);
+    els.historyList.appendChild(item);
+  });
+}
+
+function openHistory() {
+  renderHistory();
+  if (!els.historyDialog.open) els.historyDialog.showModal();
+}
+
+function openApiDialog() {
+  const origin = window.location.origin;
+  const sample = state.samples.length
+    ? state.samples[0].message
+    : "MSH|^~\\&|LIS|HOSP|EMR|HOSP|20260101000000||ORU^R01|1|P|2.5.1";
+  els.curlCommand.textContent = `curl -s ${origin}/api/convert \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ message: sample })}'`;
+  if (!els.apiDialog.open) els.apiDialog.showModal();
+}
+
+function wireFileIntake() {
+  let dragDepth = 0;
+
+  window.addEventListener("dragenter", (event) => {
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes("Files")) {
+      return;
+    }
+    event.preventDefault();
+    dragDepth += 1;
+    els.dropOverlay.hidden = false;
+  });
+
+  window.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+
+  window.addEventListener("dragleave", (event) => {
+    event.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) els.dropOverlay.hidden = true;
+  });
+
+  window.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dragDepth = 0;
+    els.dropOverlay.hidden = true;
+    if (event.dataTransfer && event.dataTransfer.files.length) {
+      readFiles(Array.from(event.dataTransfer.files));
+    }
+  });
+
+  document.addEventListener("paste", (event) => {
+    const target = event.target;
+    const editing =
+      target === els.message || (target && ["INPUT", "TEXTAREA"].includes(target.tagName));
+    if (editing || els.apiDialog.open || els.historyDialog.open) return;
+    const text = event.clipboardData ? event.clipboardData.getData("text") : "";
+    if (!text.trim()) return;
+    event.preventDefault();
+    loadMessageText(text, "");
+    toast("Message pasted — converting");
+    convert();
+  });
 }
 
 /* ---------------- boot ---------------- */
@@ -574,11 +860,47 @@ function wire() {
   els.convertBtn.addEventListener("click", convert);
   els.formatBtn.addEventListener("click", formatMessage);
   els.clearBtn.addEventListener("click", clearMessage);
+  els.openBtn.addEventListener("click", () => els.fileInput.click());
+  els.historyBtn.addEventListener("click", openHistory);
+  els.apiBtn.addEventListener("click", openApiDialog);
+
+  els.fileInput.addEventListener("change", () => {
+    const files = Array.from(els.fileInput.files || []);
+    els.fileInput.value = "";
+    readFiles(files);
+  });
+
+  els.batchDownload.addEventListener("click", downloadBatch);
+  els.batchClose.addEventListener("click", clearBatch);
+  els.historyClear.addEventListener("click", () => {
+    writeHistory([]);
+    renderHistory();
+    toast("History cleared");
+  });
+  els.copyCurl.addEventListener("click", async () => {
+    try {
+      await copyText(els.curlCommand.textContent);
+      toast("curl command copied");
+    } catch {
+      toast("Copy failed");
+    }
+  });
+
+  document.querySelectorAll("dialog.sheet [data-close]").forEach((button) => {
+    button.addEventListener("click", () => button.closest("dialog").close());
+  });
+  document.querySelectorAll("dialog.sheet").forEach((dialog) => {
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+  });
+
+  wireFileIntake();
 
   els.sampleSelect.addEventListener("change", () => {
     const sample = state.samples.find((item) => item.id === els.sampleSelect.value);
     if (!sample) return;
-    setMessage(sample.message);
+    loadMessageText(sample.message, "");
     convert();
   });
 
@@ -605,51 +927,27 @@ function wire() {
       event.preventDefault();
       convert();
     }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      els.fileInput.click();
+    }
   });
 }
 
 function boot() {
-  [
-    "message",
-    "highlight",
-    "gutter",
-    "editorStats",
-    "charCount",
-    "sampleSelect",
-    "convertBtn",
-    "formatBtn",
-    "clearBtn",
-    "emptyState",
-    "errorState",
-    "errorCode",
-    "errorMessage",
-    "errorHint",
-    "successState",
-    "resultMeta",
-    "stats",
-    "cards",
-    "obsBody",
-    "tree",
-    "raw",
-    "copyBtn",
-    "downloadBtn",
-    "expandAll",
-    "collapseAll",
-    "toast",
-    "serverVersion",
-    "appVersion",
-  ].forEach((key) => {
-    els[key] = byId(key);
-  });
-
-  // Map camelCase keys to their DOM ids.
-  const idMap = {
+  const ids = {
+    message: "message",
+    highlight: "highlight",
+    gutter: "gutter",
     editorStats: "editor-stats",
     charCount: "char-count",
     sampleSelect: "sample-select",
     convertBtn: "convert-btn",
     formatBtn: "format-btn",
     clearBtn: "clear-btn",
+    openBtn: "open-btn",
+    historyBtn: "history-btn",
+    fileInput: "file-input",
     emptyState: "empty-state",
     errorState: "error-state",
     errorCode: "error-code",
@@ -657,22 +955,36 @@ function boot() {
     errorHint: "error-hint",
     successState: "success-state",
     resultMeta: "result-meta",
-    summaryCards: "summary-cards",
+    stats: "stats",
+    cards: "summary-cards",
     obsBody: "obs-body",
+    tree: "tree",
+    raw: "raw",
     copyBtn: "copy-btn",
     downloadBtn: "download-btn",
     expandAll: "expand-all",
     collapseAll: "collapse-all",
+    batch: "batch",
+    batchList: "batch-list",
+    batchMeta: "batch-meta",
+    batchDownload: "batch-download",
+    batchClose: "batch-close",
+    dropOverlay: "drop-overlay",
+    apiBtn: "api-btn",
+    apiDialog: "api-dialog",
+    historyDialog: "history-dialog",
+    historyList: "history-list",
+    historyClear: "history-clear",
+    curlCommand: "curl-command",
+    copyCurl: "copy-curl",
+    toast: "toast",
     serverVersion: "server-version",
     appVersion: "app-version",
   };
 
-  Object.entries(idMap).forEach(([key, id]) => {
+  Object.entries(ids).forEach(([key, id]) => {
     els[key] = byId(id);
   });
-
-  // "cards" refers to #summary-cards.
-  els.cards = byId("summary-cards");
 
   wire();
   setState("empty");

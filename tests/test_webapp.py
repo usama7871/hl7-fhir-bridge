@@ -169,6 +169,75 @@ def test_convert_rejects_unsupported_message_type(server: str) -> None:
     assert payload["error"]["code"] == "UNSUPPORTED_MESSAGE"
 
 
+def test_batch_conversion_mixed_results(server: str) -> None:
+    good = samples.SAMPLE_MESSAGES[0]["message"]
+    status, body = _post(
+        server,
+        "/api/convert-batch",
+        {
+            "messages": [
+                {"name": "good.hl7", "message": good},
+                {"name": "bad.hl7", "message": "NOT AN HL7 MESSAGE"},
+            ]
+        },
+    )
+    payload = json.loads(body)
+
+    assert status == 200
+    assert payload["ok"] is True
+    results = payload["results"]
+    assert [item["ok"] for item in results] == [True, False]
+    assert results[0]["name"] == "good.hl7"
+    assert results[0]["summary"]["total"] == 4
+    assert results[0]["meta"]["resources"] == 4
+    assert "bundle" in results[0]
+    assert results[1]["error"]["code"] == "MISSING_MSH"
+    assert "bundle" not in results[1]
+    assert payload["meta"]["count"] == 2
+    assert payload["meta"]["succeeded"] == 1
+    assert payload["meta"]["failed"] == 1
+
+
+def test_batch_defaults_missing_name(server: str) -> None:
+    status, body = _post(
+        server,
+        "/api/convert-batch",
+        {"messages": [{"message": samples.SAMPLE_MESSAGES[0]["message"]}]},
+    )
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["results"][0]["name"] == "message 1"
+    assert payload["results"][0]["ok"] is True
+
+
+def test_batch_requires_non_empty_messages(server: str) -> None:
+    for payload in ({}, {"messages": []}, {"messages": "nope"}, {"messages": [42]}):
+        status, body = _post(server, "/api/convert-batch", payload)
+        parsed = json.loads(body)
+        assert status == 400, payload
+        assert parsed["error"]["code"] == "INVALID_REQUEST", payload
+        assert "messages" in parsed["error"]["message"]
+
+
+def test_batch_rejects_more_than_limit(server: str) -> None:
+    items = [{"name": f"{index}.hl7", "message": "MSH|"} for index in range(51)]
+    status, body = _post(server, "/api/convert-batch", {"messages": items})
+    payload = json.loads(body)
+    assert status == 400
+    assert payload["error"]["code"] == "INVALID_REQUEST"
+    assert "50" in payload["error"]["message"]
+
+
+def test_batch_rejects_bad_item_shape(server: str) -> None:
+    status, body = _post(
+        server, "/api/convert-batch", {"messages": [{"name": "x.hl7", "message": 42}]}
+    )
+    payload = json.loads(body)
+    assert status == 400
+    assert payload["error"]["code"] == "INVALID_REQUEST"
+    assert "messages[0]" in payload["error"]["message"]
+
+
 def test_invalid_json_is_400(server: str) -> None:
     status, body = _post_raw(server, "/api/convert", b'{"message": ')
     payload = json.loads(body)

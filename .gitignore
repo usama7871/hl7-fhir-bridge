@@ -5,3 +5,6 @@ __pycache__/
 .tests/
 /fixtures/
 *.pyc
+build/
+dist/
+*.egg-info/

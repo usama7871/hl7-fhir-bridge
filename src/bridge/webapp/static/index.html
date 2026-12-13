@@ -41,8 +41,11 @@
         </span>
       </a>
       <div class="topbar-right">
+        <button class="btn btn-ghost btn-small" id="api-btn" type="button" aria-haspopup="dialog">
+          API
+        </button>
         <span class="pill pill-live"><span class="dot" aria-hidden="true"></span>localhost only</span>
-        <span class="pill pill-mono" id="server-version">v0.1.0</span>
+        <span class="pill pill-mono" id="server-version">v0.2.0</span>
       </div>
     </header>
 
@@ -63,10 +66,29 @@
                 <path d="M1 1.5 6 6.5l5-5" fill="none" stroke="currentColor" stroke-width="1.6" />
               </svg>
             </label>
+            <button class="btn btn-ghost" id="open-btn" type="button" title="Open HL7 files (Ctrl+O)">
+              Open
+            </button>
+            <button
+              class="btn btn-ghost"
+              id="history-btn"
+              type="button"
+              title="Recent conversions in this tab"
+              aria-haspopup="dialog"
+            >
+              History
+            </button>
             <button class="btn btn-ghost" id="format-btn" type="button" title="Normalize line endings">
               Format
             </button>
             <button class="btn btn-ghost" id="clear-btn" type="button">Clear</button>
+            <input
+              type="file"
+              id="file-input"
+              accept=".hl7,.txt,.msg,text/plain"
+              multiple
+              hidden
+            />
           </div>
         </div>
 
@@ -169,6 +191,24 @@
         </div>
 
         <div class="output" id="output" aria-live="polite">
+          <div class="batch" id="batch" hidden>
+            <div class="batch-head">
+              <span class="subline" id="batch-meta"></span>
+              <div class="head-actions">
+                <button class="btn btn-ghost btn-small" id="batch-download" type="button" disabled>
+                  Download all
+                </button>
+                <button class="icon-btn" id="batch-close" type="button" title="Close batch">
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span class="sr-only">Close batch results</span>
+                </button>
+              </div>
+            </div>
+            <div class="batch-list" id="batch-list"></div>
+          </div>
+
           <div class="empty" id="empty-state">
             <svg class="empty-art" viewBox="0 0 200 140" aria-hidden="true">
               <circle cx="100" cy="70" r="54" fill="none" stroke="rgba(34,211,238,.18)" stroke-dasharray="3 7" />
@@ -178,8 +218,11 @@
               <path d="M78 96h30" stroke="rgba(148,163,184,.28)" stroke-width="3" stroke-linecap="round" />
             </svg>
             <h3>Nothing converted yet</h3>
-            <p>Load a sample or paste an ORU^R01 message, then press <strong>Convert</strong>.</p>
-            <span class="empty-note">Synthetic samples only · no network calls</span>
+            <p>
+              Drop <code>.hl7</code> files, open one, or paste an ORU^R01 message, then press
+              <strong>Convert</strong>.
+            </p>
+            <span class="empty-note">Drop files · Ctrl+O to open · Ctrl+Enter to convert</span>
           </div>
 
           <div class="error-panel" id="error-state" hidden>
@@ -238,8 +281,93 @@
       <span class="foot-sep" aria-hidden="true">·</span>
       <span>Nothing leaves this machine</span>
       <span class="foot-sep" aria-hidden="true">·</span>
-      <span class="mono" id="app-version">v0.1.0</span>
+      <span class="mono" id="app-version">v0.2.0</span>
     </footer>
+
+    <div class="drop-overlay" id="drop-overlay" hidden>
+      <div class="drop-card">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 10v26M20 26l12 12 12-12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M12 44v6h40v-6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+        </svg>
+        <strong>Drop HL7 files</strong>
+        <span>One file opens in the editor · several convert as a batch</span>
+      </div>
+    </div>
+
+    <dialog class="sheet" id="api-dialog" aria-labelledby="api-title">
+      <div class="sheet-head">
+        <h2 id="api-title">HTTP API</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Close API help">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <p class="sheet-lede">
+        The console is a thin client. Every endpoint returns JSON and the same typed
+        errors as the library.
+      </p>
+      <table class="api-table">
+        <thead>
+          <tr>
+            <th scope="col">Endpoint</th>
+            <th scope="col">Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>GET /api/health</code></td>
+            <td>Service name and version.</td>
+          </tr>
+          <tr>
+            <td><code>GET /api/samples</code></td>
+            <td>Bundled synthetic ORU^R01 samples.</td>
+          </tr>
+          <tr>
+            <td><code>POST /api/convert</code></td>
+            <td><code>{ "message": "…" }</code> → bundle, summary, timing.</td>
+          </tr>
+          <tr>
+            <td><code>POST /api/convert-batch</code></td>
+            <td>
+              <code>{ "messages": [{ "name": "a.hl7", "message": "…" }] }</code> → per-item results
+              (up to 50).
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="snippet">
+        <div class="snippet-head">
+          <span>Convert with curl</span>
+          <button class="btn btn-ghost btn-small" id="copy-curl" type="button">Copy</button>
+        </div>
+        <pre id="curl-command"></pre>
+      </div>
+      <p class="sheet-note">
+        Loopback only · 1 MiB request cap · rejections are HTTP 422 with a stable code.
+      </p>
+    </dialog>
+
+    <dialog class="sheet" id="history-dialog" aria-labelledby="history-title">
+      <div class="sheet-head">
+        <h2 id="history-title">Session history</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Close history">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <p class="sheet-lede">
+        Successful conversions from this browser tab only. Nothing is written to disk or
+        sent anywhere.
+      </p>
+      <ul class="history-list" id="history-list"></ul>
+      <div class="sheet-foot">
+        <span class="subline">Last 8 conversions</span>
+        <button class="btn btn-ghost btn-small" id="history-clear" type="button">Clear history</button>
+      </div>
+    </dialog>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>

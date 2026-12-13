@@ -23,10 +23,11 @@ from ..errors import ConversionError
 from .samples import SAMPLE_MESSAGES
 
 APP_NAME = "HL7 -> FHIR console"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 1024 * 1024
+MAX_BATCH_ITEMS = 50
 
 STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
 
@@ -272,6 +273,11 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 return self._method_not_allowed()
             return self._handle_convert()
 
+        if path == "/api/convert-batch":
+            if method != "POST":
+                return self._method_not_allowed()
+            return self._handle_convert_batch()
+
         if path.startswith("/static/"):
             if method != "GET":
                 return self._method_not_allowed()
@@ -282,32 +288,9 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
     def _handle_convert(self) -> int:
         started = time.perf_counter()
 
-        raw_length = self.headers.get("Content-Length")
-        if raw_length is None:
-            return self._fail(
-                HTTPStatus.LENGTH_REQUIRED, "LENGTH_REQUIRED", "Content-Length header required"
-            )
-        try:
-            length = int(raw_length)
-        except ValueError:
-            return self._fail(HTTPStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid Content-Length")
-        if length < 0:
-            return self._fail(HTTPStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid Content-Length")
-        if length > self.server.max_body:
-            self.close_connection = True
-            return self._fail(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                "PAYLOAD_TOO_LARGE",
-                f"Message exceeds the {self.server.max_body} byte limit",
-            )
-
-        body = self.rfile.read(length)
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return self._fail(
-                HTTPStatus.BAD_REQUEST, "INVALID_JSON", "Request body must be valid JSON"
-            )
+        payload, error_status = self._read_json_body()
+        if error_status is not None:
+            return error_status
 
         message = payload.get("message") if isinstance(payload, dict) else None
         if not isinstance(message, str):
@@ -338,6 +321,120 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                     "durationMs": _elapsed_ms(started),
                     "messageChars": len(message),
                     "resources": len(bundle.get("entry") or []),
+                },
+            },
+        )
+
+    def _read_json_body(self) -> tuple[object, int | None]:
+        """Read and decode the request body, or send the matching error response."""
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            return None, self._fail(
+                HTTPStatus.LENGTH_REQUIRED, "LENGTH_REQUIRED", "Content-Length header required"
+            )
+        try:
+            length = int(raw_length)
+        except ValueError:
+            return None, self._fail(
+                HTTPStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid Content-Length"
+            )
+        if length < 0:
+            return None, self._fail(
+                HTTPStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid Content-Length"
+            )
+        if length > self.server.max_body:
+            self.close_connection = True
+            return None, self._fail(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                f"Message exceeds the {self.server.max_body} byte limit",
+            )
+
+        body = self.rfile.read(length)
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None, self._fail(
+                HTTPStatus.BAD_REQUEST, "INVALID_JSON", "Request body must be valid JSON"
+            )
+        return payload, None
+
+    def _handle_convert_batch(self) -> int:
+        started = time.perf_counter()
+
+        payload, error_status = self._read_json_body()
+        if error_status is not None:
+            return error_status
+
+        items = payload.get("messages") if isinstance(payload, dict) else None
+        if not isinstance(items, list) or not items:
+            return self._fail(
+                HTTPStatus.BAD_REQUEST,
+                "INVALID_REQUEST",
+                "Field 'messages' must be a non-empty list",
+            )
+        if len(items) > MAX_BATCH_ITEMS:
+            return self._fail(
+                HTTPStatus.BAD_REQUEST,
+                "INVALID_REQUEST",
+                f"At most {MAX_BATCH_ITEMS} messages per batch",
+            )
+
+        prepared: list[tuple[str, str]] = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or not isinstance(item.get("message"), str):
+                return self._fail(
+                    HTTPStatus.BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    f"messages[{index}] must be an object with a string 'message'",
+                )
+            name = item.get("name", f"message {index + 1}")
+            if not isinstance(name, str):
+                return self._fail(
+                    HTTPStatus.BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    f"messages[{index}].name must be a string",
+                )
+            prepared.append((name.strip() or f"message {index + 1}", item["message"]))
+
+        results: list[dict[str, object]] = []
+        succeeded = 0
+        for name, message in prepared:
+            item_started = time.perf_counter()
+            meta = {"durationMs": _elapsed_ms(item_started), "messageChars": len(message)}
+            try:
+                bundle = convert(message)
+            except ConversionError as exc:
+                results.append(
+                    {
+                        "name": name,
+                        "ok": False,
+                        "error": {"code": exc.code, "message": exc.message},
+                        "meta": meta,
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        "name": name,
+                        "ok": True,
+                        "bundle": bundle,
+                        "summary": summarise_bundle(bundle),
+                        "meta": {**meta, "resources": len(bundle.get("entry") or [])},
+                    }
+                )
+                succeeded += 1
+
+        return self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "results": results,
+                "meta": {
+                    "count": len(results),
+                    "succeeded": succeeded,
+                    "failed": len(results) - succeeded,
+                    "durationMs": _elapsed_ms(started),
                 },
             },
         )

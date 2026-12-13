@@ -48,8 +48,9 @@ returns a partial Bundle.
 - **No partial output** — a malformed message can never produce a Bundle.
 - **PHI-safe logging** — only the message control ID (`MSH-10`) and error code are logged.
 - **Stdlib only** at runtime; `pytest` and `ruff` are the only dev dependencies.
-- **Browser console included** — `python web.py` opens a local, zero-dependency UI
-  over the same `convert()` ([details](#web-console)).
+- **Browser console included** — `python web.py` (or `hl7-fhir-console` after install)
+  opens a local UI with drag-and-drop files, batch conversion, and session history
+  ([details](#web-console)).
 - **Deterministic output** — resource `fullUrl`s are stable, so tests and diffs are reproducible.
 
 ---
@@ -70,8 +71,22 @@ types are rejected with `UNSUPPORTED_VERSION` / `UNSUPPORTED_MESSAGE`.
 
 ## Installation
 
-The project has no build backend configured, so it is used directly from `src/`
-(no `pip install .`). Create a virtual environment and install the dev tools:
+The project uses a standard `setuptools` build. You can install it (which adds the
+`hl7-fhir-console` command) or run it straight from `src/` without installing.
+
+### Install the console command
+
+```bash
+python -m pip install .
+hl7-fhir-console
+```
+
+For development, `python -m pip install -e .` installs the same command in editable
+mode. The console serves the same UI as `python web.py`.
+
+### Work from the checkout (no install)
+
+Create a virtual environment and install only the dev tools:
 
 ### Windows (PowerShell)
 
@@ -102,12 +117,12 @@ python -m pytest -q
 python -m ruff check .
 ```
 
-Expected (74 tests):
+Expected (79 tests):
 
 ```text
-........................................................................ [ 97%]
-..                                                                       [100%]
-74 passed in 0.30s
+........................................................................ [ 91%]
+.......                                                                  [100%]
+79 passed in 0.30s
 All checks passed!
 ```
 
@@ -259,8 +274,10 @@ python web.py
 # opens http://127.0.0.1:8765/ in your browser
 ```
 
+After `pip install .` the same server is available as a command:
+
 ```bash
-python web.py --port 9000 --no-browser   # optional flags
+hl7-fhir-console --port 9000 --no-browser
 ```
 
 The module form works too, as long as `src` is on `PYTHONPATH`:
@@ -274,7 +291,15 @@ What it does:
 
 - Syntax-highlighted HL7 editor with line numbers and three synthetic samples
   (one is rejected on purpose so the error state is easy to inspect).
-- Convert with the button or `Ctrl`/`Cmd` + `Enter`.
+- **Open, drop, or paste** — open `.hl7` files, drag one or many onto the page, or
+  paste anywhere. One file loads the editor; several convert as a batch.
+- **Batch results** — per-file status chips, click any file to inspect its Bundle,
+  and download every successful Bundle as one JSON file (up to 50 files).
+- **Session history** — recent conversions in `sessionStorage`, replayed in one
+  click. Nothing is written to disk.
+- **API help** — an in-app dialog lists the endpoints and copies a ready-to-run
+  `curl` command.
+- Convert with the button or `Ctrl`/`Cmd` + `Enter`; open files with `Ctrl`/`Cmd` + `O`.
 - **Overview** — patient, diagnostic report, resource counts, and an observation
   table with H/L flags and reference ranges.
 - **Bundle** — collapsible tree of the transaction Bundle.
@@ -282,13 +307,35 @@ What it does:
 - Typed error panel using the same `code` / `message` from `ConversionError`,
   plus a short hint. No partial bundle is ever returned.
 
+API:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Service name and version. |
+| `GET /api/samples` | Bundled synthetic samples. |
+| `POST /api/convert` | `{ "message": "…" }` → bundle, summary, timing. |
+| `POST /api/convert-batch` | `{ "messages": [{ "name": "a.hl7", "message": "…" }] }` → per-item results. |
+
+### Run with Docker
+
+```bash
+docker build -t hl7-fhir-bridge .
+docker run --rm -p 127.0.0.1:8765:8765 hl7-fhir-bridge
+```
+
+The container binds `0.0.0.0` internally; publish it to `127.0.0.1` as shown so it
+stays reachable only from your machine.
+
 Safety defaults:
 
 - Binds to `127.0.0.1` only. No telemetry, no external assets, no CDN.
 - Strict CSP (`default-src 'self'`), `nosniff`, and no inline script or style.
 - The access log prints method, path, status, and duration only — never message
   content, patient name, DOB, or MRN.
-- 1 MiB request cap, JSON only, and static paths cannot escape `static/`.
+- 1 MiB request cap, JSON only, static paths cannot escape `static/`, and batch
+  requests stop at 50 messages.
+- The console is unauthenticated by design. Do not expose it to a network or feed
+  it real PHI.
 
 The console is optional: `bridge.convert` remains the only conversion entry
 point, and the core stays pure and I/O-free.
@@ -303,9 +350,11 @@ hl7-fhir-bridge/
 ├── CLAUDE.md                     # Pointer to AGENTS.md (Claude Code entry point)
 ├── README.md                     # This file
 ├── opencode.json                 # OpenCode permissions (blocks push / hard reset / rm)
-├── pyproject.toml                # Python metadata + pytest + ruff configuration
+├── pyproject.toml                # Python metadata, setuptools build, pytest + ruff config
 ├── .gitignore                    # Ignores __pycache__, .venv, .pytest_cache, .ruff_cache
 ├── web.py                        # Launcher: `python web.py` -> local console
+├── Dockerfile                    # Container image for the console
+├── .dockerignore                 # Keeps tests, docs, and caches out of the image
 │
 ├── src/
 │   └── bridge/                   # The library (import as `bridge`)
@@ -314,7 +363,7 @@ hl7-fhir-bridge/
 │       ├── parser.py             # Pure HL7 v2.5.1 ORU^R01 parser
 │       ├── converter.py          # Pure HL7 → FHIR R4 Bundle converter + logging
 │       └── webapp/               # Optional console (standard library only)
-│           ├── server.py         # Routing, JSON API, static files, CLI
+│           ├── server.py         # Routing, JSON API, batch endpoint, static files, CLI
 │           ├── samples.py        # Synthetic samples (one invalid on purpose)
 │           └── static/           # index.html, app.css, app.js, favicon.svg
 │
@@ -322,11 +371,12 @@ hl7-fhir-bridge/
 │   ├── fixtures/
 │   │   └── oru_basic.hl7         # Synthetic 2-observation ORU^R01 fixture
 │   ├── test_converter.py         # 60 tests covering AC1–AC10 and safety edge cases
-│   └── test_webapp.py            # Console API, limits, traversal guard, summary
+│   └── test_webapp.py            # 19 tests: API, batch, limits, traversal guard, summary
 │
 ├── TASKS/
 │   ├── 001-oru-to-fhir.md        # Task definition and acceptance criteria
-│   └── 002-web-console.md        # Task definition: local web console
+│   ├── 002-web-console.md        # Task definition: local web console
+│   └── 003-easy-access.md        # Files, batch, history, packaging, Docker
 │
 ├── handoff/
 │   ├── TEMPLATE.md               # Handoff template
@@ -334,7 +384,9 @@ hl7-fhir-bridge/
 │   ├── plan-001.md               # SCOPE phase: plan, decisions, test list, non-goals
 │   ├── handoff-001.md            # HANDOFF phase: decisions, output, gaps, risks
 │   ├── plan-002.md               # SCOPE phase for the web console
-│   └── handoff-002.md            # HANDOFF phase for the web console
+│   ├── handoff-002.md            # HANDOFF phase for the web console
+│   ├── plan-003.md               # SCOPE phase for easy use/access
+│   └── handoff-003.md            # HANDOFF phase for easy use/access
 │
 └── .opencode/
     └── agent/
@@ -514,14 +566,14 @@ logging.basicConfig(level=logging.ERROR)
 
 ## Testing
 
-The suite has two files, 74 tests in total:
+The suite has two files, 79 tests in total:
 
 - `tests/test_converter.py` (60 tests) covers acceptance criteria AC1–AC10 plus
   edge cases (terminators, custom encoding characters, escapes, typed errors, no
   partial Bundle, PHI-free logs, transaction references).
-- `tests/test_webapp.py` (14 tests) drives the console over real HTTP: routes,
-  request limits (400/411/413/422), static traversal guard, bundle summary, and
-  the PHI-free access log.
+- `tests/test_webapp.py` (19 tests) drives the console over real HTTP: routes,
+  single and batch conversion, request limits (400/411/413/422), static traversal
+  guard, bundle summary, and the PHI-free access log.
 
 Run everything:
 
@@ -579,8 +631,14 @@ Both `pytest` and `ruff` must pass before a change is considered done.
 ```toml
 [project]
 name = "hl7-fhir-bridge"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.11"
+
+[project.scripts]
+hl7-fhir-console = "bridge.webapp.server:main"
+
+[tool.setuptools.package-data]
+"bridge.webapp" = ["static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
@@ -592,6 +650,10 @@ line-length = 100
 
 There are no runtime settings, environment variables, or config files for the
 converter itself. Behavior is fully determined by the input message.
+
+Packaging metadata lives in `pyproject.toml`: the `hl7-fhir-console` command maps to
+`bridge.webapp.server:main`, and the UI files under `static/` are shipped as package
+data, so an installed wheel serves the full console.
 
 ---
 
@@ -606,7 +668,10 @@ converter itself. Behavior is fully determined by the input message.
 - **Console is local and unauthenticated** — it binds to `127.0.0.1` and is meant
   for one developer on one machine. There is no login, multi-user support, TLS, or
   log persistence.
-- **One message per call** — no batch/multi-message input.
+- **Batch limits** — up to 50 messages per request and 1 MiB total. Session history
+  lives in the browser tab (`sessionStorage`) and disappears when the tab closes.
+- **One message per result** — batch mode converts each message independently; it
+  never merges messages into one Bundle.
 - **Only ORU^R01 v2.5.1** — ADT, ORM, and other message types are unsupported.
 - **No `NTE`/`Zxx` handling** — such segments cause rejection rather than being
   skipped.
