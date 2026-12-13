@@ -48,6 +48,8 @@ returns a partial Bundle.
 - **No partial output** — a malformed message can never produce a Bundle.
 - **PHI-safe logging** — only the message control ID (`MSH-10`) and error code are logged.
 - **Stdlib only** at runtime; `pytest` and `ruff` are the only dev dependencies.
+- **Browser console included** — `python web.py` opens a local, zero-dependency UI
+  over the same `convert()` ([details](#web-console)).
 - **Deterministic output** — resource `fullUrl`s are stable, so tests and diffs are reproducible.
 
 ---
@@ -512,9 +514,14 @@ logging.basicConfig(level=logging.ERROR)
 
 ## Testing
 
-The test suite lives in `tests/test_converter.py` and covers acceptance criteria
-AC1–AC10 plus edge cases (terminators, custom encoding characters, escapes, typed
-errors, no partial Bundle, PHI-free logs, transaction references).
+The suite has two files, 74 tests in total:
+
+- `tests/test_converter.py` (60 tests) covers acceptance criteria AC1–AC10 plus
+  edge cases (terminators, custom encoding characters, escapes, typed errors, no
+  partial Bundle, PHI-free logs, transaction references).
+- `tests/test_webapp.py` (14 tests) drives the console over real HTTP: routes,
+  request limits (400/411/413/422), static traversal guard, bundle summary, and
+  the PHI-free access log.
 
 Run everything:
 
@@ -528,6 +535,7 @@ Run a subset:
 python -m pytest tests/test_converter.py -q
 python -m pytest tests/test_converter.py -q -k "escape or terminator"
 python -m pytest tests/test_converter.py -q -k "nm or quantity"
+python -m pytest tests/test_webapp.py -q
 ```
 
 Show verbose output:
@@ -592,8 +600,12 @@ converter itself. Behavior is fully determined by the input message.
 - **No LOINC/UCUM membership validation** — only coding-system (`LN`) and
   non-empty checks. A valid-looking but clinically wrong code/unit will pass;
   upstream validation or a curated table is required for clinical safety.
-- **No I/O** — MLLP networking, persistence, database access, and FHIR server
-  posting are out of scope.
+- **No I/O in the converter** — MLLP networking, persistence, database access, and
+  FHIR server posting are out of scope. The optional console serves local HTTP on
+  loopback only; it does not call external services.
+- **Console is local and unauthenticated** — it binds to `127.0.0.1` and is meant
+  for one developer on one machine. There is no login, multi-user support, TLS, or
+  log persistence.
 - **One message per call** — no batch/multi-message input.
 - **Only ORU^R01 v2.5.1** — ADT, ORM, and other message types are unsupported.
 - **No `NTE`/`Zxx` handling** — such segments cause rejection rather than being
@@ -651,4 +663,3 @@ Run the gates before committing:
 python -m pytest -q
 python -m ruff check .
 ```
-"# hl7-fhir-bridge" 
